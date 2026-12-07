@@ -1,68 +1,70 @@
-"""Integration checks for concurrent clients and TCP message framing."""
+"""Real TCP checks for concurrent IRC clients and framing."""
 
-import json
 import socket
 import threading
 import unittest
 
+from chat_protocol.protocol import Message
 from transport import TcpChatServer
 
 
 class TransportTests(unittest.TestCase):
-    def test_concurrent_clients_and_fragmented_frames(self) -> None:
-        received: list[tuple[int, int]] = []
+    def test_concurrent_clients_and_fragmented_lines(self) -> None:
+        received: list[str] = []
         lock = threading.Lock()
         done = threading.Event()
-        count = 40
 
-        def on_message(client, message):
+        def on_message(client, message: Message) -> None:
             with lock:
-                received.append((message["client"], message["sequence"]))
-                if len(received) == count:
+                received.append(message.params[0])
+                if len(received) == 40:
                     done.set()
-            client.send({"ack": message["sequence"]})
+            client.send(f":chat.local NOTICE * :{message.params[0]}")
 
         server = TcpChatServer("127.0.0.1", 0, on_message)
         server.start()
         try:
-            failures = []
+            errors = []
 
-            def worker(client_id):
+            def worker(client_id: int) -> None:
                 try:
                     with socket.create_connection(server.address, timeout=3) as peer:
                         peer.settimeout(3)
                         reader = peer.makefile("rb")
                         for sequence in range(10):
-                            payload = json.dumps({"client": client_id, "sequence": sequence}).encode() + b"\n"
-                            peer.sendall(payload[:3])
-                            peer.sendall(payload[3:])
-                            self.assertEqual(json.loads(reader.readline()), {"ack": sequence})
+                            nick = f"n{client_id}x{sequence}"
+                            request = f"NICK {nick}\r\n".encode()
+                            peer.sendall(request[:3])
+                            peer.sendall(request[3:])
+                            self.assertEqual(reader.readline(),
+                                             f":chat.local NOTICE * :{nick}\r\n".encode())
                 except Exception as exc:
-                    failures.append(exc)
+                    errors.append(exc)
 
             threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
             for thread in threads:
                 thread.start()
             for thread in threads:
                 thread.join(timeout=5)
-            self.assertFalse(failures, failures)
-            self.assertTrue(done.wait(1), f"received {len(received)} of {count}")
-            self.assertEqual(len(set(received)), count)
+            self.assertFalse(errors, errors)
+            self.assertTrue(done.wait(1), f"received {len(received)} of 40")
+            self.assertEqual(len(set(received)), 40)
         finally:
             server.stop()
 
-    def test_bad_frame_only_disconnects_its_client(self) -> None:
-        server = TcpChatServer("127.0.0.1", 0, lambda client, msg: client.send(msg))
+    def test_request_error_keeps_connection_but_bad_frame_disconnects(self) -> None:
+        server = TcpChatServer("127.0.0.1", 0,
+                               lambda client, message: client.send(":chat.local NOTICE * :OK"))
         server.start()
         try:
-            with socket.create_connection(server.address, timeout=3) as bad:
-                bad.settimeout(3)
-                bad.sendall(b"not json\n")
-                self.assertEqual(bad.recv(1), b"")
-            with socket.create_connection(server.address, timeout=3) as good:
-                good.settimeout(3)
-                good.sendall(b'{"ok":true}\n')
-                self.assertEqual(good.makefile("rb").readline(), b'{"ok":true}\n')
+            with socket.create_connection(server.address, timeout=3) as peer:
+                peer.settimeout(3)
+                reader = peer.makefile("rb")
+                peer.sendall(b"NOPE\r\nNICK alice\r\n")
+                self.assertIn(b" 421 ", reader.readline())
+                self.assertEqual(reader.readline(), b":chat.local NOTICE * :OK\r\n")
+                peer.sendall(b"bad\n")
+                self.assertEqual(reader.readline(), b"")
         finally:
             server.stop()
 

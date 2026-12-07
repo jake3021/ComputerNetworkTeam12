@@ -1,4 +1,4 @@
-"""TCP connection and concurrency layer for the team chat project.
+"""TCP connection and concurrency layer for the team's IRC-style chat.
 
 Team member: TODO (server communication and concurrent connections).
 Each TCP connection has one reader thread. A lock protects each socket's writes,
@@ -8,21 +8,23 @@ The application layer owns authentication, users, rooms, and message routing.
 
 from __future__ import annotations
 
-import json
 import logging
 import socket
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from chat_protocol.protocol import (
+    FrameError,
+    Message,
+    RequestError,
+    encode_line,
+    feed_lines,
+    format_request_error,
+    parse_request,
+)
 
 
-MAX_FRAME_BYTES = 64 * 1024
 _LOG = logging.getLogger(__name__)
-
-
-class ProtocolError(Exception):
-    """The peer sent an invalid or oversized frame."""
 
 
 @dataclass(eq=False)
@@ -34,17 +36,13 @@ class ClientConnection:
     _send_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _closed: bool = field(default=False, init=False, repr=False)
 
-    def send(self, message: dict[str, Any]) -> None:
-        """Send one JSON object as a UTF-8 line, atomically per connection."""
-        if not isinstance(message, dict):
-            raise TypeError("message must be a JSON object (dict)")
-        frame = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(frame) > MAX_FRAME_BYTES:
-            raise ValueError("outgoing message exceeds MAX_FRAME_BYTES")
+    def send(self, line: str) -> None:
+        """Send one IRC line with CRLF, atomically per connection."""
+        frame = encode_line(line)
         with self._send_lock:
             if self._closed:
                 raise ConnectionError("client is disconnected")
-            self.socket.sendall(frame + b"\n")
+            self.socket.sendall(frame)
 
     def close(self) -> None:
         """Disconnect, including a reader currently blocked in recv()."""
@@ -60,7 +58,7 @@ class ClientConnection:
 
 
 class TcpChatServer:
-    """Concurrent TCP server that delivers complete JSON objects to callbacks.
+    """Concurrent TCP server that delivers validated IRC requests to callbacks.
 
     Callbacks run on the respective client's reader thread. Shared application
     state therefore needs its own lock. A callback exception disconnects only
@@ -71,15 +69,17 @@ class TcpChatServer:
         self,
         host: str,
         port: int,
-        on_message: Callable[[ClientConnection, dict[str, Any]], None],
+        on_message: Callable[[ClientConnection, Message], None],
         on_connect: Callable[[ClientConnection], None] | None = None,
         on_disconnect: Callable[[ClientConnection], None] | None = None,
+        on_request_error: Callable[[ClientConnection, RequestError], None] | None = None,
     ) -> None:
         self.host = host
         self.port = port
         self.on_message = on_message
         self.on_connect = on_connect
         self.on_disconnect = on_disconnect
+        self.on_request_error = on_request_error
         self._listener: socket.socket | None = None
         self._clients: set[ClientConnection] = set()
         self._threads: set[threading.Thread] = set()
@@ -156,22 +156,19 @@ class TcpChatServer:
                 chunk = client.socket.recv(4096)
                 if not chunk:
                     break
-                pending.extend(chunk)
-                while (end := pending.find(b"\n")) >= 0:
-                    frame = bytes(pending[:end])
-                    del pending[: end + 1]
-                    if len(frame) > MAX_FRAME_BYTES:
-                        raise ProtocolError("frame too large")
+                for line in feed_lines(pending, chunk):
                     try:
-                        message = json.loads(frame.decode("utf-8"))
-                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                        raise ProtocolError("invalid UTF-8 JSON") from exc
-                    if not isinstance(message, dict):
-                        raise ProtocolError("JSON message must be an object")
+                        message = parse_request(line)
+                    except RequestError as exc:
+                        if self.on_request_error is not None:
+                            self.on_request_error(client, exc)
+                        else:
+                            client.send(format_request_error("chat.local", "*", exc))
+                        continue
                     self.on_message(client, message)
-                if len(pending) > MAX_FRAME_BYTES:
-                    raise ProtocolError("frame too large")
-        except (ConnectionError, OSError, ProtocolError) as exc:
+                    if message.command == "QUIT":
+                        return
+        except (ConnectionError, OSError, FrameError) as exc:
             _LOG.info("client %s disconnected: %s", client.address, exc)
         except Exception:
             _LOG.exception("client handler failed for %s", client.address)
