@@ -1,4 +1,4 @@
-"""Run against the team's own chat server after integrating the modules."""
+"""Team 12 TCP smoke checks. Integration: 황주하 (23013352)."""
 
 import argparse
 from collections import deque
@@ -7,7 +7,10 @@ import secrets
 import socket
 import time
 
-from protocol import encode_line, feed_lines, parse_message
+if __package__:
+    from .protocol import encode_line, feed_lines, parse_message
+else:
+    from protocol import encode_line, feed_lines, parse_message
 
 
 class Peer:
@@ -19,6 +22,7 @@ class Peer:
         self.pending = deque()
 
     def send(self, *lines):
+        self.sock.settimeout(self.timeout)
         self.sock.sendall(b"".join(encode_line(line) for line in lines))
 
     def read(self, deadline):
@@ -76,7 +80,7 @@ def from_nick(msg, nick):
     return (msg.prefix or "").split("!", 1)[0].lower() == nick.lower()
 
 
-def run_smoke(host, port, timeout):
+def run_smoke(host, port, timeout, *, report=print):
     suffix = secrets.token_hex(3)
     study, game = f"#study_{suffix}", f"#game_{suffix}"
     with ExitStack() as stack:
@@ -91,7 +95,7 @@ def run_smoke(host, port, timeout):
                 raise AssertionError(f"{nick}: invalid welcome parameters: {welcome.params!r}")
             peers.append(peer)
         a, b, c = peers
-        print("PASS: three registrations")
+        report("PASS: three registrations")
 
         for peer, room in ((a, study), (b, study), (c, game)):
             peer.send(f"JOIN {room}")
@@ -102,10 +106,10 @@ def run_smoke(host, port, timeout):
 
         a.send("LIST")
         rooms, _ = a.collect("323", "room list")
-        found = {msg.params[1] for msg in rooms if msg.command == "322" and len(msg.params) >= 2}
-        if not {study, game} <= found:
-            raise AssertionError(f"LIST missing test rooms: {found!r}")
-        print("PASS: room creation, join, and LIST")
+        found = {msg.params[1]: msg.params[2] for msg in rooms if msg.command == "322" and len(msg.params) >= 3}
+        if found.get(study) != "2" or found.get(game) != "1":
+            raise AssertionError(f"LIST returned incorrect room counts: {found!r}")
+        report("PASS: room creation, join, and LIST")
 
         room_text = f"같은 방 메시지 {suffix}"
         a.send(f"PRIVMSG {study} :{room_text}")
@@ -115,7 +119,8 @@ def run_smoke(host, port, timeout):
             "room delivery",
         )
         c.deny_chat(room_text)
-        print("PASS: Korean room message reaches only the room")
+        a.deny_chat(room_text)
+        report("PASS: Korean room message reaches only the other members of its room")
 
         whisper = f"귓속말 확인 {suffix}"
         a.send(f"PRIVMSG {c.nick} :{whisper}")
@@ -125,7 +130,7 @@ def run_smoke(host, port, timeout):
             "direct delivery",
         )
         b.deny_chat(whisper)
-        print("PASS: whisper delivery across rooms")
+        report("PASS: whisper delivery across rooms")
 
         b.send(f"PART {study}")
         a.expect(
@@ -161,12 +166,12 @@ def run_smoke(host, port, timeout):
             and from_nick(m, a.nick),
             "chat after disconnect",
         )
-        print("PASS: PART and disconnect clean up membership; remaining users can chat")
+        report("PASS: PART and disconnect clean up membership; remaining users can chat")
 
         a.send("NOPE", "LIST")
         a.expect(lambda m: m.command == "421", "unknown command error")
         a.collect("323", "response after command error")
-        print("PASS: unknown command returns an error and the connection remains usable")
+        report("PASS: unknown command returns an error and the connection remains usable")
 
 
 if __name__ == "__main__":
