@@ -19,3 +19,8 @@ test-protocol:
 
 smoke:
 	$(PYTHON) -B -m chat_protocol.smoke_chat --host "$(HOST)" --port "$(PORT)"
+
+.PHONY: gui
+
+gui:
+	$(PYTHON) -B gui_client.py --host "$(HOST)" --port "$(PORT)"
