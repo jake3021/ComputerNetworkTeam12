@@ -1,23 +1,22 @@
 # 다중 채팅방 메신저 — 프로토콜 및 통합 테스트
 
-이 묶음은 서버와 클라이언트가 공통으로 사용할 프로토콜 모듈입니다. 소켓 연결, 사용자 등록 상태와 방 데이터, 화면 출력은 팀의 실제 서버·클라이언트에 연결합니다. Python 3.10 이상과 표준 라이브러리만 사용합니다.
+이 문서는 Team 12 서버와 클라이언트의 메시지 형식을 설명합니다. 실제 메신저 실행 방법은 [프로젝트 README](../README.md)에 있습니다.
 
 ## 바로 실행하기
 
-프로젝트 폴더에서 실행합니다.
+프로젝트 루트에서 실행합니다.
 
 ~~~bash
-python3 -B -m unittest discover -s tests -v
-# 또는
-make check
+make test-protocol
+make test          # 실제 TCP 통합 테스트 포함
 ~~~
 
 팀 서버를 먼저 실행한 뒤 실제 포트로 아래를 실행합니다. 별도 클라이언트 프로그램 없이 테스트 스크립트가 TCP 클라이언트 세 개를 띄웁니다.
 
 ~~~bash
-python3 -B smoke_chat.py --host 127.0.0.1 --port 6667
+python3 -B -m chat_protocol.smoke_chat --host 127.0.0.1 --port 5000
 # 또는
-make smoke PORT=6667
+make smoke
 ~~~
 
 단위 테스트에는 실제 로컬 TCP 송수신 테스트가 포함됩니다. smoke 테스트는 이 문서의 응답 규칙이 적용된 팀 서버용입니다. 교수님 앞에서는 이 테스트에 더해 팀의 실제 클라이언트를 세 개 열어 화면에 표시되는 결과도 확인합니다.
@@ -56,34 +55,7 @@ make smoke PORT=6667
 | 클라이언트 | 보내는 줄은 encode_line으로 인코딩합니다. 받은 데이터는 feed_lines로 나눈 다음 parse_message로 접두부, 숫자 응답, 본문 등을 해석합니다. |
 | 프로토콜·검증 | 문법과 오류를 맞추고, 단위 테스트와 세 클라이언트 검증을 실행합니다. 최종 제출용 README에는 각자 작성한 코드 범위와 전체 서버·클라이언트 실행 방법을 적습니다. |
 
-서버 수신 루프에 연결하는 예시입니다. send는 이미 인코딩한 데이터를 해당 연결의 전송 큐에 넘기는 함수, dispatch는 팀의 채팅방 처리 함수입니다.
-
-~~~python
-from protocol import FrameError, RequestError, encode_line
-from protocol import feed_lines, format_request_error, parse_request
-
-buffer = bytearray()  # 연결을 만들 때 한 번만 생성
-
-try:
-    while (chunk := conn.recv(4096)):
-        for line in feed_lines(buffer, chunk):
-            try:
-                request = parse_request(line)
-            except RequestError as error:
-                reply = format_request_error("chat.local", session.nick or "*", error)
-                send(conn, encode_line(reply))
-                continue
-            dispatch(session, request)
-            if request.command == "QUIT":
-                break
-        else:
-            continue
-        break
-except (FrameError, OSError):
-    pass
-finally:
-    disconnect(session)  # 목록 정리와 소켓 종료. QUIT에서도 중복 정리하지 않도록 통일.
-~~~
+server.py에서 서버를 생성할 때 ChatDispatch의 on_message, on_request_error, on_disconnect를 TCP 서버에 연결합니다. TCP 서버는 수신 버퍼에서 완성된 한 줄을 꺼내 명령을 해석한 뒤 on_message를 호출합니다. ChatDispatch는 수신 대상을 결정하며, 실제 송신과 연결 종료는 TCP 통신 코드가 맡습니다.
 
 ## 교수님께 보여드릴 검증 순서
 
@@ -92,4 +64,3 @@ finally:
 3. C가 공부방에도 입장한 뒤 프로그램을 종료합니다. A·B의 방에서 C가 빠지고 두 사람의 채팅은 계속됩니다.
 4. 분할 수신 테스트를 실행합니다. JOIN #stu까지 받았을 때는 버퍼에 보관하고, dy 뒤에 CRLF가 도착하면 JOIN #study가 한 번 실행되는 이유를 설명합니다.
 
-제출 직전에는 메인 서버·클라이언트 코드, 전체 실행 명령, 팀 정보와 실제 역할을 포함한 ZIP을 새 폴더에 풀고 README만 보고 실행해 봅니다.
