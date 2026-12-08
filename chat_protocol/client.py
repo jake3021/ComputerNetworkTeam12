@@ -17,6 +17,8 @@ my_nick = None
 joined = []              # 내가 들어가 있는 방들 (여러 방 동시 참여 가능)
 current = None           # 그냥 입력했을 때 메시지를 보낼 방
 
+registration_done = threading.Event() # 서버의 등록 결과를 받았는지 여부
+registration_success = False          # 사용자 등록 처리 성공 여부
 
 # ---------------------------------------------------------------
 # 1. 보내기: encode_line이 UTF-8 변환 + \r\n 붙이기 + 512바이트 검사를 해줌
@@ -35,7 +37,7 @@ def send_line(sock, line):
 #    msg.params  = 인자들, 마지막이 본문
 # ---------------------------------------------------------------
 def show(msg):
-    global current
+    global current, registration_success
     who = (msg.prefix or "").split("!")[0]       # "alice!alice@chat.local" → "alice"
     cmd, p = msg.command, msg.params
 
@@ -63,8 +65,11 @@ def show(msg):
             print(f"*** {who}님이 {p[0]}에서 나갔습니다")
     elif cmd == "QUIT":
         print(f"*** {who}님이 접속을 종료했습니다")
-    elif cmd == "001":                           # 등록 완료(환영 메시지)
-        print(f"*** {p[-1]}")
+    elif cmd == "001":
+        print(f"*** {p[-1]}", flush=True)
+
+        registration_success = True
+        registration_done.set()
     elif cmd == "322":                           # LIST 결과: 방 이름, 인원
         print(f"  {p[1]} ({p[2]}명)")
     elif cmd == "323":
@@ -73,8 +78,16 @@ def show(msg):
         print(f"  {p[-2]} 멤버: {p[-1]}")
     elif cmd in ("321", "366"):                  # 목록 시작/끝 표시는 생략
         pass
-    elif cmd in ("432", "433"):                  # 잘못된/중복 닉네임 → 다시 실행해야 함
-        print(f"!!! 닉네임 오류 {cmd}: {p[-1]} → 다른 닉네임으로 다시 실행하세요")
+    elif cmd in ("431", "432", "433"):
+        print(
+            f"!!! 닉네임 오류 {cmd}: {p[-1]}"
+            " → 다른 닉네임으로 다시 실행하세요",
+            flush=True
+        )
+
+        if not registration_done.is_set():
+            registration_success = False
+            registration_done.set()
     elif cmd.isdigit() and int(cmd) >= 400:      # 그 밖의 오류 응답
         print(f"!!! 오류 {cmd}: {p[-1]}")
     else:                                        # NOTICE 등 나머지
@@ -178,8 +191,28 @@ def main():
 
     # 받기는 스레드에서, 입력은 메인에서 → 동시에 처리
     # (윈도우는 select로 키보드를 감시할 수 없어서 스레드 방식 사용)
-    threading.Thread(target=receive_loop, args=(sock,), daemon=True).start()
-    print(HELP)
+    
+    # 수신 스레드 시작
+    threading.Thread(
+        target=receive_loop,
+        args=(sock,),
+        daemon=True
+    ).start()
+
+    # 등록 결과가 올 때까지 최대 5초 대기
+    if not registration_done.wait(timeout=5):
+        print("서버의 등록 응답이 없습니다.")
+        sock.close()
+        return
+
+    # 등록 실패 시 종료
+    if not registration_success:
+        sock.close()
+        return
+
+    # 등록 성공 시에만 도움말 출력
+    print(HELP, flush=True)
+
 
     while True:
         try:
