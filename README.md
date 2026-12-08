@@ -1,44 +1,44 @@
-# 다중 채팅방 프로젝트: 서버 통신 계층
+# Team 12 — 다중 채팅방 메신저
+
+여러 사용자가 TCP 서버에 접속해 채팅방을 만들고, 방별 채팅과 귓속말을 주고받는 메신저입니다. [RFC 2812](https://www.rfc-editor.org/rfc/rfc2812.html)의 IRC 명령 일부를 구현했습니다. 메시지는 UTF-8로 인코딩하고 CRLF(`\r\n`)로 구분하며, CRLF를 포함해 한 메시지를 최대 512바이트로 제한합니다.
 
 ## 팀원 및 역할
 
-제출 전에 `TODO`를 실제 이름으로 바꾸고 담당 내용을 확인하세요.
+| 이름 | 학번 | 담당 |
+| --- | --- | --- |
+| 이해탁 | 24012163 | TCP 서버·동시 접속·종료 처리, GUI 구현 |
+| 김명렬 | 24010272 | 사용자·채팅방 관리, 메시지 전달, 단위 테스트, CLI 등록 실패 처리 개선 |
+| 김정현 | 24012357 | CLI 구현, 명령 변환, 메시지 송수신 및 화면 출력 |
+| 황주하 | 23013352 | 프로토콜 구현 및 검증, 서버 모듈 통합, TCP 통합·smoke 테스트 |
 
-| 팀원 | 담당 내용 |
+## 실행 방법
+
+Python 3.10 이상이 필요합니다. 별도의 pip 패키지는 필요하지 않습니다. 프로젝트 최상위 폴더에서 **별도 터미널**을 열어 실행합니다.
+
+```bash
+# 터미널 1: 서버
+make run
+
+# 터미널 2: alice로 접속
+make client NICK=alice
+
+# 터미널 3: bob으로 접속
+make client NICK=bob
+```
+
+기본 주소와 포트는 `127.0.0.1:5000`입니다. `make`가 없는 환경에서는 각각 `python3 -B server.py --host 127.0.0.1 --port 5000`, `python3 -B chat_protocol/client.py 127.0.0.1 5000 alice`로 실행합니다. `gui_client.py`가 포함된 버전은 Tkinter를 사용할 수 있는 환경에서 `python3 -B gui_client.py --host 127.0.0.1 --port 5000`으로 실행합니다.
+
+같은 네트워크의 다른 PC에서 접속하려면 서버를 `--host 0.0.0.0`으로 실행하고, 클라이언트에는 서버 PC의 내부 IP를 입력합니다.
+
+## 사용 예
+
+두 클라이언트에서 `/join #study`를 입력한 뒤 메시지를 보내면 같은 방의 다른 사용자에게 전달됩니다. `/msg bob 안녕하세요`는 귓속말입니다. `/list`로 방 목록, `/names`로 참여자 목록을 확인하고 `/part`로 방에서 나가거나 `/quit`으로 종료합니다.
+
+## 테스트와 구현 범위
+
+| 명령 | 동작 |
 | --- | --- |
-| TODO: 본인 이름 | TCP 서버, 동시접속, 연결별 수신·송신 잠금, 연결 종료 처리 (`transport.py`) |
-| TODO | 사용자 및 채팅방 관리 |
-| TODO | 클라이언트 구현 |
-| TODO | RFC 2812 기반 명령 형식 및 통합 검증 (`chat_protocol/`) |
+| `make test` | 프로토콜, TCP 통신, 채팅방 로직과 실제 TCP 통합 테스트. 별도의 서버 실행이 필요 없습니다. |
+| `make smoke` | 실행 중인 서버에 클라이언트 세 개를 연결해 방 분리, 귓속말, 연결 종료 처리를 확인합니다. |
 
-## 실행 환경
-
-Python 3.10 이상, 표준 라이브러리만 사용합니다. `transport.py`는 팀의 `chat_protocol/protocol.py`에 의존하므로 두 파일을 같은 프로젝트 저장소에 두어야 합니다.
-
-```sh
-python demo_server.py --host 127.0.0.1 --port 5000
-python -m unittest -v test_transport.py
-```
-
-`demo_server.py`는 명령을 받으면 `NOTICE`로 확인하는 **통신 계층 예제**입니다. 사용자 등록과 채팅방 기능은 담당 팀원의 모듈을 연결해야 합니다.
-
-## 팀원 간 통신 규칙
-
-서버는 TCP 위에서 팀의 RFC 2812 일부 구현을 사용합니다. 명령은 UTF-8로 인코딩한 한 줄이며 CRLF(`\r\n`)로 끝납니다. 접두부와 CRLF를 포함해 최대 512바이트입니다. `chat_protocol.protocol.feed_lines`가 TCP의 분할·합쳐진 수신을 처리하고, `parse_request`가 완성된 명령을 검사합니다.
-
-`TcpChatServer(host, port, on_message, on_connect=None, on_disconnect=None, on_request_error=None)`를 생성하고 `start()`를 호출합니다. `on_message(client, message)`는 검증된 `Message` 객체를 받으며 `message.command`, `message.params`를 사용합니다. 응답은 `client.send(IRC_한_줄)`로 보내고, 이 함수가 CRLF를 붙여 전송합니다. 종료 시 `stop()`을 호출합니다.
-
-명령 문법 오류(`RequestError`)는 기본적으로 IRC 숫자 오류 응답을 보낸 뒤 연결을 유지합니다. 등록된 닉네임을 오류 응답에 넣으려면 `on_request_error` 콜백을 제공하세요. 잘못된 줄 형식(`FrameError`)은 해당 클라이언트 연결을 종료합니다. `QUIT` 명령은 콜백을 실행한 뒤 연결을 종료합니다.
-
-클라이언트마다 수신 스레드가 하나씩 실행되므로 콜백도 동시에 실행됩니다. 공유하는 사용자·방 자료구조는 별도 잠금으로 보호하세요. 수신자 목록은 잠금 안에서 복사하고, 잠금을 푼 뒤 각 소켓으로 전송하세요.
-
-## 데스크톱 GUI 클라이언트
-
-Python의 Tkinter가 필요합니다. 먼저 서버를 실행하고, 다른 터미널에서 GUI를 실행합니다. GUI 창에서 닉네임을 입력한 뒤 **연결**을 누르세요. 각 사용자는 GUI를 한 번씩 실행합니다.
-
-```sh
-python -B server.py --host 127.0.0.1 --port 5000
-python -B gui_client.py --host 127.0.0.1 --port 5000
-```
-
-왼쪽에서 채팅방 입장·이동·퇴장과 전체 방 목록을 사용할 수 있습니다. 가운데에서 채팅을 보내고, 오른쪽에서 참여자 목록을 확인합니다. 참여자를 선택한 뒤 **귓속말 열기**를 누르면 기존 `PRIVMSG 닉네임 :내용` 기능을 사용합니다. Tkinter 설치 확인은 `python -m tkinter`로 할 수 있습니다. 제출 전에 `gui_client.py`의 담당자 이름 `TODO`를 실제 이름으로 바꾸세요.
+비밀번호 인증과 TLS는 지원하지 않으며, 사용자와 채팅방 정보는 서버 재시작 시 초기화됩니다. 메시지 형식과 응답 예시는 [통신 규칙](chat_protocol/README.md)을 참고하세요.
