@@ -1,7 +1,7 @@
 import socket
 import unittest
 
-from protocol import (
+from chat_protocol.protocol import (
     FrameError,
     Message,
     RequestError,

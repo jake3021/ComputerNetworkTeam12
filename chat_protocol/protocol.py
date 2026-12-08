@@ -1,4 +1,4 @@
-"""Wire format for the team's single-server chat (RFC 2812 subset)."""
+"""Team 12 wire format (RFC 2812 subset). Protocol: 황주하 (23013352)."""
 
 import re
 from collections.abc import Iterator
